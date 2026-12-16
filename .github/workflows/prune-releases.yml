@@ -1,0 +1,36 @@
+name: prune-releases
+
+# Keeps only the two newest published releases (assets and tags included).
+# Runs in the public releases-only repository, so its built-in GITHUB_TOKEN
+# has write access here and never has to be shipped inside the app.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  prune:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete every release older than the newest two
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # Newest first; published releases only (drafts are never touched).
+          gh api "repos/$REPO/releases?per_page=100" \
+            --jq '.[] | select(.draft == false) | [.id, .tag_name, .created_at] | @tsv' \
+            | sort -k3,3r \
+            | tail -n +3 \
+            | while IFS=$'\t' read -r id tag _; do
+                echo "Deleting release $tag (id $id)"
+                gh api -X DELETE "repos/$REPO/releases/$id"
+                # Deleting a release leaves its tag behind; remove it too so
+                # old tags do not accumulate. Ignore a tag that is already gone.
+                git ls-remote --exit-code --tags "https://github.com/$REPO.git" "refs/tags/$tag" >/dev/null 2>&1 \
+                  && gh api -X DELETE "repos/$REPO/git/refs/tags/$tag" || true
+              done
